@@ -4,14 +4,16 @@ local has_areas = minetest.get_modpath("areas") and rawget(_G, "areas") ~= nil
 
 local nofly = {}
 
--- Load saved no-fly area IDs from mod storage
-local function get_saved_ids()
+-- Load saved no-fly area IDs from mod storage once at startup
+local function load_saved_ids()
     local raw = storage:get_string("nofly_ids")
     return (raw ~= "" and minetest.deserialize(raw)) or {}
 end
 
-local function save_ids(ids)
-    storage:set_string("nofly_ids", minetest.serialize(ids))
+local saved_ids = load_saved_ids()
+
+local function save_ids()
+    storage:set_string("nofly_ids", minetest.serialize(saved_ids))
 end
 
 -- Returns true if pos is inside any no-fly area
@@ -25,7 +27,6 @@ function nofly.is_restricted(pos)
         return false
     end
 
-    local saved_ids = get_saved_ids()
     for id, area in pairs(area_list) do
         if saved_ids[id] then
             return true, area.name
@@ -48,7 +49,6 @@ if has_areas then
             local args = param:split(" ")
             local action = args[1]
             local id = tonumber(args[2])
-            local saved_ids = get_saved_ids()
 
             if action == "list" then
                 local list = {}
@@ -67,12 +67,12 @@ if has_areas then
                     return false, S("Area #@1 does not exist.", id)
                 end
                 saved_ids[id] = true
-                save_ids(saved_ids)
+                save_ids()
                 return true, S("Area #@1 (@2) is now a no-fly zone.", id, areas.areas[id].name)
 
             elseif action == "remove" and id then
                 saved_ids[id] = nil
-                save_ids(saved_ids)
+                save_ids()
                 return true, S("Removed area #@1 from no-fly zones.", id)
             end
 
