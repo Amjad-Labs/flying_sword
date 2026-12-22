@@ -2,7 +2,7 @@ local S = minetest.get_translator("flying_sword")
 
 local SPEED = tonumber(minetest.settings:get("flying_sword_speed")) or 10.0
 local MAX_ALTITUDE = tonumber(minetest.settings:get("flying_sword_max_altitude")) or 25
-local MAX_DISTANCE = tonumber(minetest.settings:get("flying_sword_max_distance")) or 500
+local MAX_DISTANCE = math.max(1, tonumber(minetest.settings:get("flying_sword_max_distance")) or 500)
 local ENABLE_CRAFT = minetest.settings:get_bool("flying_sword_enable_craft", true)
 
 local modpath = minetest.get_modpath("flying_sword")
@@ -22,29 +22,38 @@ local function get_height_above_ground(pos, max_check)
     return max_check + 5
 end
 
-local function dismount_player(self, player)
-    if player and player:is_player() then
-        player:set_detach()
-        player:set_eye_offset({x = 0, y = 0, z = 0}, {x = 0, y = 0, z = 0})
-        local stack = ItemStack("flying_sword:sword")
-        stack:set_wear(math.min(65534, math.floor(self.wear or 0)))
-        local inv = player:get_inventory()
-        if inv:room_for_item("main", stack) then
-            inv:add_item("main", stack)
-        else
-            minetest.add_item(player:get_pos(), stack)
-        end
-    end
-    self.object:remove()
+local function is_player_on_platform(player, plat_pos)
+    if not player then return false end
+    local p = player:get_pos()
+    local dx = math.abs(p.x - plat_pos.x)
+    local dz = math.abs(p.z - plat_pos.z)
+    local dy = p.y - plat_pos.y
+    -- Player stands slightly above platform center within the 1.8 x 1.8 box
+    return dx <= 1.2 and dz <= 1.2 and dy >= -0.5 and dy <= 2.2
 end
 
-minetest.register_entity("flying_sword:entity", {
+local function return_wear_to_player(player, wear)
+    if not player or not player:is_player() then return end
+    local inv = player:get_inventory()
+    local list = inv:get_list("main")
+    if not list then return end
+    for i, stack in ipairs(list) do
+        if stack:get_name() == "flying_sword:sword" then
+            stack:set_wear(math.min(65534, math.floor(wear or 0)))
+            inv:set_stack("main", i, stack)
+            return
+        end
+    end
+end
+
+minetest.register_entity("flying_sword:platform", {
     initial_properties = {
         physical = true,
-        collide_with_objects = false,
-        collisionbox = {-0.4, -0.1, -0.4, 0.4, 0.3, 0.4},
+        collide_with_objects = true,
+        -- Wide, flat solid collision box so the player can stand comfortably
+        collisionbox = {-0.9, -0.15, -0.9, 0.9, 0.15, 0.9},
         visual = "wielditem",
-        visual_size = {x = 0.8, y = 0.8},
+        visual_size = {x = 1.6, y = 1.6},
         textures = {"flying_sword:sword"},
         automatic_rotate = 0,
     },
@@ -54,7 +63,10 @@ minetest.register_entity("flying_sword:entity", {
     warned_low = false,
     last_pos = nil,
     last_safe_pos = nil,
+    last_checked_pos = nil,
+    cached_height = 0,
     warn_cooldown = 0,
+    idle_timer = 0,
 
     on_activate = function(self, staticdata)
         self.object:set_armor_groups({immortal = 1})
@@ -62,6 +74,8 @@ minetest.register_entity("flying_sword:entity", {
         if pos then
             self.last_pos = vector.copy(pos)
             self.last_safe_pos = vector.copy(pos)
+            self.last_checked_pos = vector.round(pos)
+            self.cached_height = get_height_above_ground(pos, MAX_ALTITUDE)
         end
     end,
 
@@ -72,44 +86,68 @@ minetest.register_entity("flying_sword:entity", {
             return
         end
 
-        local ctrl = player:get_player_control()
         local pos = self.object:get_pos()
-
         if self.warn_cooldown > 0 then
             self.warn_cooldown = self.warn_cooldown - dtime
         end
 
-        local blocked, area_name = nofly.is_restricted(pos)
-        if blocked then
-            if self.last_safe_pos then
-                self.object:set_pos(self.last_safe_pos)
-                self.object:set_velocity({x = 0, y = 0, z = 0})
-            else
-                dismount_player(self, player)
-                return
-            end
-            if self.warn_cooldown <= 0 then
-                minetest.chat_send_player(
-                    self.driver,
-                    S("No-fly zone (@1)! Flying swords are disabled here.", area_name or "Protected")
-                )
-                self.warn_cooldown = 2.0
+        -- Remove platform if player steps/jumps off for more than 1.5 seconds
+        if not is_player_on_platform(player, pos) then
+            self.object:set_velocity({x = 0, y = 0, z = 0})
+            self.idle_timer = self.idle_timer + dtime
+            if self.idle_timer > 1.5 then
+                return_wear_to_player(player, self.wear)
+                self.object:remove()
             end
             return
-        else
-            self.last_safe_pos = vector.copy(pos)
         end
+        self.idle_timer = 0
 
+        local ctrl = player:get_player_control()
+
+        -- Sneak dismisses the platform immediately
         if ctrl.sneak then
-            dismount_player(self, player)
+            return_wear_to_player(player, self.wear)
+            self.object:remove()
             return
         end
 
+        -- Throttled node-based checks for no-fly zone and altitude
+        local rpos = vector.round(pos)
+        local moved_node = not self.last_checked_pos or not vector.equals(rpos, self.last_checked_pos)
+        if moved_node then
+            self.last_checked_pos = rpos
+            local blocked, area_name = nofly.is_restricted(pos)
+            if blocked then
+                if self.last_safe_pos then
+                    self.object:set_pos(self.last_safe_pos)
+                    self.object:set_velocity({x = 0, y = 0, z = 0})
+                else
+                    return_wear_to_player(player, self.wear)
+                    self.object:remove()
+                    return
+                end
+                if self.warn_cooldown <= 0 then
+                    minetest.chat_send_player(
+                        self.driver,
+                        S("No-fly zone (@1)! Flying swords are disabled here.", area_name or "Protected")
+                    )
+                    self.warn_cooldown = 2.0
+                end
+                return
+            else
+                self.last_safe_pos = vector.copy(pos)
+            end
+            self.cached_height = get_height_above_ground(pos, MAX_ALTITUDE)
+        end
+
+        -- Track distance & wear
         if self.last_pos then
             local dist = vector.distance(pos, self.last_pos)
             if dist > 0.05 then
                 self.wear = self.wear + (dist / MAX_DISTANCE) * 65535
                 self.last_pos = vector.copy(pos)
+                return_wear_to_player(player, self.wear)
             end
         end
 
@@ -126,16 +164,19 @@ minetest.register_entity("flying_sword:entity", {
         if self.wear >= 65534 then
             if get_height_above_ground(pos, 2) <= 1 then
                 minetest.chat_send_player(self.driver, S("Your flying sword is depleted! Repair it to fly again."))
-                dismount_player(self, player)
+                return_wear_to_player(player, self.wear)
+                self.object:remove()
             else
                 self.object:set_velocity({x = 0, y = -3.0, z = 0})
             end
             return
         end
 
+        -- Rotate platform to face player's look direction
         local yaw = player:get_look_horizontal()
         self.object:set_yaw(yaw)
 
+        -- Drive the platform using player controls
         local vel = {x = 0, y = 0, z = 0}
         if ctrl.up then
             local dir = player:get_look_dir()
@@ -147,12 +188,13 @@ minetest.register_entity("flying_sword:entity", {
 
         if ctrl.jump then
             vel.y = SPEED * 0.6
+        elseif ctrl.aux1 then
+            vel.y = -SPEED * 0.5
         end
 
-        local height = get_height_above_ground(pos, MAX_ALTITUDE)
-        if height >= MAX_ALTITUDE and vel.y > 0 then
+        if self.cached_height >= MAX_ALTITUDE and vel.y > 0 then
             vel.y = 0
-        elseif height > MAX_ALTITUDE + 2 then
+        elseif self.cached_height > MAX_ALTITUDE + 2 then
             vel.y = -4.0
         end
 
@@ -165,7 +207,6 @@ minetest.register_tool("flying_sword:sword", {
     inventory_image = "flying_sword.png",
     on_use = function(itemstack, user, pointed_thing)
         if not user or not user:is_player() then return itemstack end
-        if user:get_attach() then return itemstack end
 
         if itemstack:get_wear() >= 65534 then
             minetest.chat_send_player(user:get_player_name(), S("This flying sword needs repair!"))
@@ -178,15 +219,13 @@ minetest.register_tool("flying_sword:sword", {
             return itemstack
         end
 
-        pos.y = pos.y + 0.5
-        local obj = minetest.add_entity(pos, "flying_sword:entity")
+        -- Spawn the platform right underneath the player's feet
+        local spawn_pos = {x = pos.x, y = pos.y - 0.15, z = pos.z}
+        local obj = minetest.add_entity(spawn_pos, "flying_sword:platform")
         if obj then
             local ent = obj:get_luaentity()
             ent.driver = user:get_player_name()
             ent.wear = itemstack:get_wear()
-            user:set_attach(obj, "", {x = 0, y = 5, z = 0}, {x = 0, y = 0, z = 0})
-            user:set_eye_offset({x = 0, y = 4, z = 0}, {x = 0, y = 4, z = 0})
-            itemstack:take_item(1)
         end
         return itemstack
     end,
@@ -202,22 +241,3 @@ if ENABLE_CRAFT and minetest.get_modpath("default") then
         },
     })
 end
-
-local function safe_dismount(player)
-    local parent = player:get_attach()
-    if not parent then return end
-
-    local ent = parent:get_luaentity()
-    if ent and ent.name == "flying_sword:entity" then
-        dismount_player(ent, player)
-    end
-end
-
-minetest.register_on_leaveplayer(function(player)
-    safe_dismount(player)
-end)
-
-minetest.register_on_dieplayer(function(player)
-    safe_dismount(player)
-end)
-
