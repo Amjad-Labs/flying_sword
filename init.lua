@@ -48,15 +48,22 @@ end
 
 minetest.register_entity("flying_sword:platform", {
     initial_properties = {
-        physical = true,
-        collide_with_objects = true,
-        -- Wide, flat solid collision box so the player can stand comfortably
-        collisionbox = {-0.9, -0.15, -0.9, 0.9, 0.15, 0.9},
-        visual = "wielditem",
-        visual_size = {x = 1.6, y = 1.6},
-        textures = {"flying_sword:sword"},
-        automatic_rotate = 0,
+        visual = "cube",
+        visual_size = {x = 0.45, y = 0.08, z = 1.8},
+        textures = {
+            "flying_sword_platform.png",
+            "flying_sword_platform.png",
+            "flying_sword_platform.png",
+            "flying_sword_platform.png",
+            "flying_sword_platform.png",
+            "flying_sword_platform.png",
+        },
+        physical = false,
+        collide_with_objects = false,
+        pointable = true,
+        static_save = false,
     },
+}),
 
     driver = nil,
     wear = 0,
