@@ -1,0 +1,11 @@
+# Movement speed in nodes per second (10-12 matches crystal-boots/rail feel)
+flying_sword_speed (Flight Speed) float 10.0 2.0 30.0
+
+# Maximum height allowed above solid ground
+flying_sword_max_altitude (Max Altitude Above Ground) int 25 5 100
+
+# Total travel distance in nodes before the sword needs repair
+flying_sword_max_distance (Durability in Nodes) int 500 100 10000
+
+# Enable default crafting recipe (disable on Your Land if sold via sect/city shop)
+flying_sword_enable_craft (Enable Crafting Recipe) bool true
