@@ -8,6 +8,9 @@ local ENABLE_CRAFT = minetest.settings:get_bool("flying_sword_enable_craft", tru
 local modpath = minetest.get_modpath("flying_sword")
 local nofly = dofile(modpath .. "/nofly.lua")
 
+-- Tracks active platform entities by player name: active_platforms[name] = ObjectRef
+local active_platforms = {}
+
 local function get_height_above_ground(pos, max_check)
     local p = vector.round(pos)
     for dy = 1, max_check + 3 do
@@ -46,10 +49,21 @@ local function return_wear_to_player(player, wear)
     end
 end
 
+local function remove_platform(self, player)
+    if player then
+        return_wear_to_player(player, self.wear)
+    end
+    if self.driver and active_platforms[self.driver] == self.object then
+        active_platforms[self.driver] = nil
+    end
+    self.object:remove()
+end
+
 minetest.register_entity("flying_sword:platform", {
     initial_properties = {
         visual = "cube",
         visual_size = {x = 0.45, y = 0.08, z = 1.8},
+        collisionbox = {-0.9, -0.1, -0.9, 0.9, 0.1, 0.9},
         textures = {
             "flying_sword_platform.png",
             "flying_sword_platform.png",
@@ -58,12 +72,11 @@ minetest.register_entity("flying_sword:platform", {
             "flying_sword_platform.png",
             "flying_sword_platform.png",
         },
-        physical = false,
-        collide_with_objects = false,
+        physical = true,
+        collide_with_objects = true,
         pointable = true,
         static_save = false,
     },
-}),
 
     driver = nil,
     wear = 0,
@@ -89,7 +102,7 @@ minetest.register_entity("flying_sword:platform", {
     on_step = function(self, dtime)
         local player = self.driver and minetest.get_player_by_name(self.driver)
         if not player then
-            self.object:remove()
+            remove_platform(self, nil)
             return
         end
 
@@ -103,8 +116,7 @@ minetest.register_entity("flying_sword:platform", {
             self.object:set_velocity({x = 0, y = 0, z = 0})
             self.idle_timer = self.idle_timer + dtime
             if self.idle_timer > 1.5 then
-                return_wear_to_player(player, self.wear)
-                self.object:remove()
+                remove_platform(self, player)
             end
             return
         end
@@ -114,8 +126,7 @@ minetest.register_entity("flying_sword:platform", {
 
         -- Sneak dismisses the platform immediately
         if ctrl.sneak then
-            return_wear_to_player(player, self.wear)
-            self.object:remove()
+            remove_platform(self, player)
             return
         end
 
@@ -130,8 +141,7 @@ minetest.register_entity("flying_sword:platform", {
                     self.object:set_pos(self.last_safe_pos)
                     self.object:set_velocity({x = 0, y = 0, z = 0})
                 else
-                    return_wear_to_player(player, self.wear)
-                    self.object:remove()
+                    remove_platform(self, player)
                     return
                 end
                 if self.warn_cooldown <= 0 then
@@ -171,8 +181,7 @@ minetest.register_entity("flying_sword:platform", {
         if self.wear >= 65534 then
             if get_height_above_ground(pos, 2) <= 1 then
                 minetest.chat_send_player(self.driver, S("Your flying sword is depleted! Repair it to fly again."))
-                return_wear_to_player(player, self.wear)
-                self.object:remove()
+                remove_platform(self, player)
             else
                 self.object:set_velocity({x = 0, y = -3.0, z = 0})
             end
@@ -215,15 +224,29 @@ minetest.register_tool("flying_sword:sword", {
     on_use = function(itemstack, user, pointed_thing)
         if not user or not user:is_player() then return itemstack end
 
+        local name = user:get_player_name()
+
         if itemstack:get_wear() >= 65534 then
-            minetest.chat_send_player(user:get_player_name(), S("This flying sword needs repair!"))
+            minetest.chat_send_player(name, S("This flying sword needs repair!"))
             return itemstack
         end
 
         local pos = user:get_pos()
         if nofly.is_restricted(pos) then
-            minetest.chat_send_player(user:get_player_name(), S("You cannot summon a flying sword in a no-fly zone."))
+            minetest.chat_send_player(name, S("You cannot summon a flying sword in a no-fly zone."))
             return itemstack
+        end
+
+        -- Remove any existing platform for this player before spawning a new one
+        local existing = active_platforms[name]
+        if existing then
+            local old_ent = existing:get_luaentity()
+            if old_ent then
+                remove_platform(old_ent, user)
+            else
+                existing:remove()
+                active_platforms[name] = nil
+            end
         end
 
         -- Spawn the platform right underneath the player's feet
@@ -231,12 +254,27 @@ minetest.register_tool("flying_sword:sword", {
         local obj = minetest.add_entity(spawn_pos, "flying_sword:platform")
         if obj then
             local ent = obj:get_luaentity()
-            ent.driver = user:get_player_name()
+            ent.driver = name
             ent.wear = itemstack:get_wear()
+            active_platforms[name] = obj
         end
         return itemstack
     end,
 })
+
+minetest.register_on_leaveplayer(function(player)
+    local name = player:get_player_name()
+    local obj = active_platforms[name]
+    if obj then
+        local ent = obj:get_luaentity()
+        if ent then
+            remove_platform(ent, player)
+        else
+            obj:remove()
+            active_platforms[name] = nil
+        end
+    end
+end)
 
 if ENABLE_CRAFT and minetest.get_modpath("default") then
     minetest.register_craft({
